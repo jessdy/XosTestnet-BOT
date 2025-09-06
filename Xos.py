@@ -12,6 +12,7 @@ from web3 import Web3
 from datetime import datetime, timedelta
 from colorama import *
 import asyncio, random, time, json, os, pytz
+import aiomysql
 
 wib = pytz.timezone('Asia/Jakarta')
 
@@ -136,6 +137,8 @@ class XOS:
         self.max_swap_amount = 0
         self.min_delay = 0
         self.max_delay = 0
+        self.db_config = None
+        self.db_pool = None
 
     def clear_terminal(self):
         os.system('cls' if os.name == 'nt' else 'clear')
@@ -161,6 +164,72 @@ class XOS:
         hours, remainder = divmod(seconds, 3600)
         minutes, seconds = divmod(remainder, 60)
         return f"{int(hours):02}:{int(minutes):02}:{int(seconds):02}"
+    
+    def load_db_config(self):
+        try:
+            with open('db_config.json', 'r') as file:
+                self.db_config = json.load(file)
+            return True
+        except FileNotFoundError:
+            self.log(f"{Fore.YELLOW + Style.BRIGHT}Database config file not found. Database features disabled.{Style.RESET_ALL}")
+            return False
+        except json.JSONDecodeError:
+            self.log(f"{Fore.RED + Style.BRIGHT}Invalid database config format. Database features disabled.{Style.RESET_ALL}")
+            return False
+    
+    async def init_db_pool(self):
+        if not self.db_config:
+            return False
+        
+        try:
+            self.db_pool = await aiomysql.create_pool(
+                host=self.db_config['host'],
+                port=self.db_config['port'],
+                user=self.db_config['user'],
+                password=self.db_config['password'],
+                db=self.db_config['database'],
+                charset=self.db_config.get('charset', 'utf8mb4'),
+                autocommit=True,
+                maxsize=10,
+                minsize=1
+            )
+            self.log(f"{Fore.GREEN + Style.BRIGHT}Database connection pool initialized successfully.{Style.RESET_ALL}")
+            return True
+        except Exception as e:
+            self.log(f"{Fore.RED + Style.BRIGHT}Failed to initialize database pool: {e}{Style.RESET_ALL}")
+            return False
+    
+    async def save_user_data_to_db(self, address, points):
+        if not self.db_pool:
+            return
+        
+        try:
+            async with self.db_pool.acquire() as conn:
+                async with conn.cursor() as cursor:
+                    # 检查当天是否已有记录
+                    check_sql = "SELECT id FROM score WHERE project = %s AND wallet = %s AND DATE(count_date) = CURDATE()"
+                    await cursor.execute(check_sql, ('Xos', address))
+                    existing_record = await cursor.fetchone()
+                    
+                    if existing_record:
+                        # 如果当天有记录，更新 score 和 count_date
+                        update_sql = "UPDATE score SET account = %s, score = %s, count_date = NOW() WHERE project = %s AND wallet = %s AND DATE(count_date) = CURDATE()"
+                        await cursor.execute(update_sql, (address, points, 'Xos', address))
+                        self.log(f"{Fore.GREEN + Style.BRIGHT}Score record updated successfully for user: {address}{Style.RESET_ALL}")
+                    else:
+                        # 如果当天没有记录，插入新记录
+                        insert_sql = "INSERT INTO score (project, account, wallet, score, count_date) VALUES (%s, %s, %s, %s, NOW())"
+                        await cursor.execute(insert_sql, ('Xos', address, address, points))
+                        self.log(f"{Fore.GREEN + Style.BRIGHT}Score record inserted successfully for user: {address}{Style.RESET_ALL}")
+                        
+        except Exception as e:
+            self.log(f"{Fore.RED + Style.BRIGHT}Failed to save data to database: {e}{Style.RESET_ALL}")
+    
+    async def close_db_pool(self):
+        if self.db_pool:
+            self.db_pool.close()
+            await self.db_pool.wait_closed()
+            self.log(f"{Fore.CYAN + Style.BRIGHT}Database connection pool closed.{Style.RESET_ALL}")
     
     def load_2captcha_key(self):
         try:
@@ -551,13 +620,14 @@ class XOS:
     def print_question(self):
         while True:
             try:
-                print(f"{Fore.GREEN + Style.BRIGHT}Select Option:{Style.RESET_ALL}")
-                print(f"{Fore.WHITE + Style.BRIGHT}1. Check-In - Draw{Style.RESET_ALL}")
-                print(f"{Fore.WHITE + Style.BRIGHT}2. Claim Faucet{Style.RESET_ALL}")
-                print(f"{Fore.WHITE + Style.BRIGHT}3. Wrap - Unwrap{Style.RESET_ALL}")
-                print(f"{Fore.WHITE + Style.BRIGHT}4. Swap{Style.RESET_ALL}")
-                print(f"{Fore.WHITE + Style.BRIGHT}5. Run All Features{Style.RESET_ALL}")
-                option = int(input(f"{Fore.BLUE + Style.BRIGHT}Choose [1/2/3/4/5] -> {Style.RESET_ALL}").strip())
+                # print(f"{Fore.GREEN + Style.BRIGHT}Select Option:{Style.RESET_ALL}")
+                # print(f"{Fore.WHITE + Style.BRIGHT}1. Check-In - Draw{Style.RESET_ALL}")
+                # print(f"{Fore.WHITE + Style.BRIGHT}2. Claim Faucet{Style.RESET_ALL}")
+                # print(f"{Fore.WHITE + Style.BRIGHT}3. Wrap - Unwrap{Style.RESET_ALL}")
+                # print(f"{Fore.WHITE + Style.BRIGHT}4. Swap{Style.RESET_ALL}")
+                # print(f"{Fore.WHITE + Style.BRIGHT}5. Run All Features{Style.RESET_ALL}")
+                # option = int(input(f"{Fore.BLUE + Style.BRIGHT}Choose [1/2/3/4/5] -> {Style.RESET_ALL}").strip())
+                option = 5
 
                 if option in [1, 2, 3, 4, 5]:
                     option_type = (
@@ -609,7 +679,8 @@ class XOS:
         elif option == 4:
             while True:
                 try:
-                    swap_count = int(input(f"{Fore.YELLOW + Style.BRIGHT}How Many Times Do You Want To Make a Swap? -> {Style.RESET_ALL}").strip())
+                    # swap_count = int(input(f"{Fore.YELLOW + Style.BRIGHT}How Many Times Do You Want To Make a Swap? -> {Style.RESET_ALL}").strip())
+                    swap_count = 3
                     if swap_count > 0:
                         self.swap_count =swap_count
                         break
@@ -620,7 +691,8 @@ class XOS:
 
             while True:
                 try:
-                    min_swap_amount = float(input(f"{Fore.YELLOW + Style.BRIGHT}Min Swap Amount? [1 or 0.01 or 0.001, etc in decimals]-> {Style.RESET_ALL}").strip())
+                    # min_swap_amount = float(input(f"{Fore.YELLOW + Style.BRIGHT}Min Swap Amount? [1 or 0.01 or 0.001, etc in decimals]-> {Style.RESET_ALL}").strip())
+                    min_swap_amount = 0.001
                     if min_swap_amount > 0:
                         self.min_swap_amount = min_swap_amount
                         break
@@ -631,7 +703,8 @@ class XOS:
 
             while True:
                 try:
-                    max_swap_amount = float(input(f"{Fore.YELLOW + Style.BRIGHT}Max Swap Amount? [1 or 0.01 or 0.001, etc in decimals]-> {Style.RESET_ALL}").strip())
+                    # max_swap_amount = float(input(f"{Fore.YELLOW + Style.BRIGHT}Max Swap Amount? [1 or 0.01 or 0.001, etc in decimals]-> {Style.RESET_ALL}").strip())
+                    max_swap_amount = 0.01
                     if max_swap_amount >= min_swap_amount:
                         self.max_swap_amount = max_swap_amount
                         break
@@ -642,7 +715,8 @@ class XOS:
 
             while True:
                 try:
-                    min_delay = int(input(f"{Fore.YELLOW + Style.BRIGHT}Min Delay For Each Swap Tx -> {Style.RESET_ALL}").strip())
+                    # min_delay = int(input(f"{Fore.YELLOW + Style.BRIGHT}Min Delay For Each Swap Tx -> {Style.RESET_ALL}").strip())
+                    min_delay = 1
                     if min_delay >= 0:
                         self.min_delay = min_delay
                         break
@@ -653,7 +727,8 @@ class XOS:
 
             while True:
                 try:
-                    max_delay = int(input(f"{Fore.YELLOW + Style.BRIGHT}Max Delay For Each Swap Tx -> {Style.RESET_ALL}").strip())
+                    # max_delay = int(input(f"{Fore.YELLOW + Style.BRIGHT}Max Delay For Each Swap Tx -> {Style.RESET_ALL}").strip())
+                    max_delay = 3
                     if max_delay >= min_delay:
                         self.max_delay = max_delay
                         break
@@ -664,7 +739,8 @@ class XOS:
 
         elif option == 5:
             while True:
-                auto_faucet = input(f"{Fore.YELLOW + Style.BRIGHT}Auto Claim Faucet? [y/n] -> {Style.RESET_ALL}").strip()
+                # auto_faucet = input(f"{Fore.YELLOW + Style.BRIGHT}Auto Claim Faucet? [y/n] -> {Style.RESET_ALL}").strip()
+                auto_faucet = "y"
                 if auto_faucet in ["y", "n"]:
                     if auto_faucet == "n":
                         self.auto_faucet = auto_faucet
@@ -674,11 +750,12 @@ class XOS:
 
             while True:
                 try:
-                    print(f"{Fore.GREEN + Style.BRIGHT}Select Option:{Style.RESET_ALL}")
-                    print(f"{Fore.WHITE + Style.BRIGHT}1. Wrap XOS to WXOS{Style.RESET_ALL}")
-                    print(f"{Fore.WHITE + Style.BRIGHT}2. Unwrap WXOS to XOS{Style.RESET_ALL}")
-                    print(f"{Fore.WHITE + Style.BRIGHT}3. Skipped{Style.RESET_ALL}")
-                    wrap_option = int(input(f"{Fore.BLUE + Style.BRIGHT}Choose [1/2/3] -> {Style.RESET_ALL}").strip())
+                    # print(f"{Fore.GREEN + Style.BRIGHT}Select Option:{Style.RESET_ALL}")
+                    # print(f"{Fore.WHITE + Style.BRIGHT}1. Wrap XOS to WXOS{Style.RESET_ALL}")
+                    # print(f"{Fore.WHITE + Style.BRIGHT}2. Unwrap WXOS to XOS{Style.RESET_ALL}")
+                    # print(f"{Fore.WHITE + Style.BRIGHT}3. Skipped{Style.RESET_ALL}")
+                    # wrap_option = int(input(f"{Fore.BLUE + Style.BRIGHT}Choose [1/2/3] -> {Style.RESET_ALL}").strip())
+                    wrap_option = 1
 
                     if wrap_option in [1, 2, 3]:
                         wrap_type = (
@@ -697,7 +774,8 @@ class XOS:
             if wrap_option in [1, 2]:
                 while True:
                     try:
-                        wrap_amount = float(input(f"{Fore.YELLOW + Style.BRIGHT}Enter Amount [1 or 0.01 or 0.001, etc in decimals] -> {Style.RESET_ALL}").strip())
+                        # wrap_amount = float(input(f"{Fore.YELLOW + Style.BRIGHT}Enter Amount [1 or 0.01 or 0.001, etc in decimals] -> {Style.RESET_ALL}").strip())
+                        wrap_amount = 0.01
                         if wrap_amount > 0:
                             self.wrap_amount = wrap_amount
                             break
@@ -708,7 +786,8 @@ class XOS:
 
             while True:
                 try:
-                    swap_count = int(input(f"{Fore.YELLOW + Style.BRIGHT}How Many Times Do You Want To Make a Swap? -> {Style.RESET_ALL}").strip())
+                    # swap_count = int(input(f"{Fore.YELLOW + Style.BRIGHT}How Many Times Do You Want To Make a Swap? -> {Style.RESET_ALL}").strip())
+                    swap_count = 3
                     if swap_count > 0:
                         self.swap_count =swap_count
                         break
@@ -719,7 +798,8 @@ class XOS:
 
             while True:
                 try:
-                    min_swap_amount = float(input(f"{Fore.YELLOW + Style.BRIGHT}Min Swap Amount? [1 or 0.01 or 0.001, etc in decimals]-> {Style.RESET_ALL}").strip())
+                    # min_swap_amount = float(input(f"{Fore.YELLOW + Style.BRIGHT}Min Swap Amount? [1 or 0.01 or 0.001, etc in decimals]-> {Style.RESET_ALL}").strip())
+                    min_swap_amount = 0.001
                     if min_swap_amount > 0:
                         self.min_swap_amount = min_swap_amount
                         break
@@ -730,7 +810,8 @@ class XOS:
 
             while True:
                 try:
-                    max_swap_amount = float(input(f"{Fore.YELLOW + Style.BRIGHT}Max Swap Amount? [1 or 0.01 or 0.001, etc in decimals]-> {Style.RESET_ALL}").strip())
+                    # max_swap_amount = float(input(f"{Fore.YELLOW + Style.BRIGHT}Max Swap Amount? [1 or 0.01 or 0.001, etc in decimals]-> {Style.RESET_ALL}").strip())
+                    max_swap_amount = 0.01
                     if max_swap_amount >= min_swap_amount:
                         self.max_swap_amount = max_swap_amount
                         break
@@ -741,7 +822,8 @@ class XOS:
 
             while True:
                 try:
-                    min_delay = int(input(f"{Fore.YELLOW + Style.BRIGHT}Min Delay For Each Swap Tx -> {Style.RESET_ALL}").strip())
+                    # min_delay = int(input(f"{Fore.YELLOW + Style.BRIGHT}Min Delay For Each Swap Tx -> {Style.RESET_ALL}").strip())
+                    min_delay = 1
                     if min_delay >= 0:
                         self.min_delay = min_delay
                         break
@@ -752,7 +834,8 @@ class XOS:
 
             while True:
                 try:
-                    max_delay = int(input(f"{Fore.YELLOW + Style.BRIGHT}Max Delay For Each Swap Tx -> {Style.RESET_ALL}").strip())
+                    # max_delay = int(input(f"{Fore.YELLOW + Style.BRIGHT}Max Delay For Each Swap Tx -> {Style.RESET_ALL}").strip())
+                    max_delay = 3
                     if max_delay >= min_delay:
                         self.max_delay = max_delay
                         break
@@ -763,10 +846,11 @@ class XOS:
 
         while True:
             try:
-                print(f"{Fore.WHITE + Style.BRIGHT}1. Run With Free Proxyscrape Proxy{Style.RESET_ALL}")
-                print(f"{Fore.WHITE + Style.BRIGHT}2. Run With Private Proxy{Style.RESET_ALL}")
-                print(f"{Fore.WHITE + Style.BRIGHT}3. Run Without Proxy{Style.RESET_ALL}")
-                choose = int(input(f"{Fore.BLUE + Style.BRIGHT}Choose [1/2/3] -> {Style.RESET_ALL}").strip())
+                # print(f"{Fore.WHITE + Style.BRIGHT}1. Run With Free Proxyscrape Proxy{Style.RESET_ALL}")
+                # print(f"{Fore.WHITE + Style.BRIGHT}2. Run With Private Proxy{Style.RESET_ALL}")
+                # print(f"{Fore.WHITE + Style.BRIGHT}3. Run Without Proxy{Style.RESET_ALL}")
+                # choose = int(input(f"{Fore.BLUE + Style.BRIGHT}Choose [1/2/3] -> {Style.RESET_ALL}").strip())
+                choose = 2
 
                 if choose in [1, 2, 3]:
                     proxy_type = (
@@ -784,7 +868,8 @@ class XOS:
         rotate = False
         if choose in [1, 2]:
             while True:
-                rotate = input(f"{Fore.BLUE + Style.BRIGHT}Rotate Invalid Proxy? [y/n] -> {Style.RESET_ALL}").strip()
+                # rotate = input(f"{Fore.BLUE + Style.BRIGHT}Rotate Invalid Proxy? [y/n] -> {Style.RESET_ALL}").strip()
+                rotate = "y"
 
                 if rotate in ["y", "n"]:
                     rotate = rotate == "y"
@@ -1178,6 +1263,9 @@ class XOS:
                 f"{Fore.CYAN + Style.BRIGHT}Balance :{Style.RESET_ALL}"
                 f"{Fore.WHITE + Style.BRIGHT} {balance} PTS {Style.RESET_ALL}"
             )
+            
+            # Save user points to database
+            await self.save_user_data_to_db(address, balance)
 
         claim = await self.claim_checkin(address, proxy)
         if claim.get("success") == True:
@@ -1487,6 +1575,10 @@ class XOS:
             captcha_key = self.load_2captcha_key()
             if captcha_key:
                 self.CAPTCHA_KEY = captcha_key
+            
+            # Initialize database
+            if self.load_db_config():
+                await self.init_db_pool()
 
             option, use_proxy_choice, rotate_proxy = self.print_question()
 
@@ -1548,10 +1640,13 @@ class XOS:
         except Exception as e:
             self.log(f"{Fore.RED+Style.BRIGHT}Error: {e}{Style.RESET_ALL}")
             raise e
+        finally:
+            # Close database connection pool
+            await self.close_db_pool()
 
 if __name__ == "__main__":
+    bot = XOS()
     try:
-        bot = XOS()
         asyncio.run(bot.main())
     except KeyboardInterrupt:
         print(
@@ -1559,3 +1654,6 @@ if __name__ == "__main__":
             f"{Fore.WHITE + Style.BRIGHT} | {Style.RESET_ALL}"
             f"{Fore.RED + Style.BRIGHT}[ EXIT ] Xos Testnet - BOT{Style.RESET_ALL}                                       "                              
         )
+        # Close database connection if exists
+        if bot.db_pool:
+            asyncio.run(bot.close_db_pool())
